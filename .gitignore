@@ -17,6 +17,8 @@ __pycache__/
 
 # generated data (re-create with run_pipeline.py)
 data/*.csv
+data/*.duckdb
+data/*.duckdb.wal
 
 # dbt per-machine id
 dbt_project/.user.yml

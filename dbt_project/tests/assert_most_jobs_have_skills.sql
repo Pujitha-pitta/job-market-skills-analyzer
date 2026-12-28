@@ -6,8 +6,8 @@
 
 select data_source, share_without_skills
 from (
-    select data_source, avg(iff(skill_count = 0, 1, 0)) as share_without_skills
+    select data_source, avg(case when skill_count = 0 then 1 else 0 end) as share_without_skills
     from {{ ref('fct_job_postings') }}
     group by data_source
-)
-where share_without_skills > iff(data_source = 'Real', 0.25, 0.05)
+) by_source
+where share_without_skills > case when data_source = 'Real' then 0.25 else 0.05 end

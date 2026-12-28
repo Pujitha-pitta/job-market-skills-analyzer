@@ -10,7 +10,7 @@ with jobs as (
 
     select j.*, role_rollup.value::varchar as role_group
     from {{ ref('fct_job_postings') }} j,
-        lateral flatten(input => array_construct(j.role_family, 'All Roles')) role_rollup
+        {{ value_or_total('j.role_family', 'All Roles', 'role_rollup') }}
 
 )
 

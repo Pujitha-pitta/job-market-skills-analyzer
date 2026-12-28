@@ -11,9 +11,9 @@ analysis-paths: ["analyses"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages", "logs"]
 
-# After every run, let the read-only REPORTER role see the marts schema.
+# After every Snowflake run, let the read-only REPORTER role see the marts schema.
 on-run-end:
-  - "grant usage on schema {{ target.database }}.marts to role reporter"
+  - "{% if target.type == 'snowflake' %}grant usage on schema {{ target.database }}.marts to role reporter{% endif %}"
 
 models:
   job_market_analyzer:
@@ -46,7 +46,7 @@ seeds:
       +column_types:
         country: varchar
         currency: varchar
-        eur_per_unit: number(12, 6)
+        eur_per_unit: numeric(12, 6)
         salary_shown_as: varchar
     scb_salaries:
       +column_types:

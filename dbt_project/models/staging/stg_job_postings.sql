@@ -33,17 +33,14 @@ cleaned as (
 
     select
         trim(job_id)                                            as job_id,
-        regexp_replace(trim(job_title), '\\s+', ' ')            as job_title,
+        {{ squash_spaces('trim(job_title)') }}                as job_title,
         trim(company_name)                                      as company_name,
         trim(location)                                          as location_raw,
         lower(trim(location))                                   as location_clean,
         trim(experience_required)                               as experience_raw,
         trim(salary_range)                                      as salary_raw,
         trim(work_mode)                                         as work_mode_raw,
-        coalesce(
-            try_to_date(trim(posted_date), 'YYYY-MM-DD'),
-            try_to_date(trim(posted_date), 'DD-MM-YYYY')
-        )                                                       as posted_date,
+        {{ parse_posted_date('trim(posted_date)') }}               as posted_date,
         trim(job_description)                                   as job_description,
         lower(trim(source_site))                                as source_site,
         _loaded_at
@@ -58,13 +55,13 @@ parsed as (
 
         -- experience ("Fresher" in India, "Graduate" / "Entry level" elsewhere)
         case
-            when experience_raw ilike any ('%fresher%', '%graduate%', '%entry level%') then 0
-            else try_to_number(regexp_substr(experience_raw, '[0-9]+', 1, 1))
+            when {{ ilike_any('experience_raw', ['%fresher%', '%graduate%', '%entry level%']) }} then 0
+            else {{ to_decimal_or_null(regex_nth('experience_raw', '[0-9]+', 1), 10, 0) }}
         end                                                     as min_experience_years,
         case
-            when experience_raw ilike any ('%fresher%', '%graduate%', '%entry level%') then 1
+            when {{ ilike_any('experience_raw', ['%fresher%', '%graduate%', '%entry level%']) }} then 1
             when experience_raw like '%+%'        then null      -- "8+ years" has no upper bound
-            else try_to_number(regexp_substr(experience_raw, '[0-9]+', 1, 2))
+            else {{ to_decimal_or_null(regex_nth('experience_raw', '[0-9]+', 2), 10, 0) }}
         end                                                     as max_experience_years,
 
         -- salary, yearly, local currency
@@ -88,7 +85,7 @@ located as (
         on p.location_clean = cm.raw_location
     left join {{ ref('countries') }} sfx
         on cm.raw_location is null
-       and endswith(p.location_clean, ', ' || lower(sfx.country))
+       and right(p.location_clean, length(sfx.country) + 2) = ', ' || lower(sfx.country)
 
 ),
 
@@ -120,15 +117,15 @@ final as (
         job_title,
         {{ classify_role('job_title') }}                        as role_family,
         case
-            when job_title ilike any ('%senior%', '%sr.%', '%lead%', '%principal%') then 'Senior'
-            when job_title ilike any ('%junior%', '%fresher%', '%intern%', '%trainee%') then 'Entry'
+            when {{ ilike_any('job_title', ['%senior%', '%sr.%', '%lead%', '%principal%']) }} then 'Senior'
+            when {{ ilike_any('job_title', ['%junior%', '%fresher%', '%intern%', '%trainee%']) }} then 'Entry'
             else 'Mid'
         end                                                     as title_seniority,
         company_name,
         country,
         mapped_city                                             as city,
         case
-            when work_mode_raw ilike any ('%remote%', '%home%', '%wfh%') or mapped_city = 'Remote' then 'Remote'
+            when {{ ilike_any('work_mode_raw', ['%remote%', '%home%', '%wfh%']) }} or mapped_city = 'Remote' then 'Remote'
             when work_mode_raw ilike '%hybrid%'                                                then 'Hybrid'
             else 'On-site'
         end                                                     as work_mode,
@@ -147,12 +144,12 @@ final as (
         salary_raw,
         currency,
         salary_shown_as,
-        iff(salary_ok, salary_min_raw, null)::number(14, 0)                         as salary_min_yearly,
-        iff(salary_ok, salary_max_filled, null)::number(14, 0)                      as salary_max_yearly,
-        iff(salary_ok, (salary_min_raw + salary_max_filled) / 2, null)::number(14, 0) as salary_mid_yearly,
-        iff(salary_ok, salary_min_raw * eur_per_unit, null)::number(12, 0)          as salary_min_eur,
-        iff(salary_ok, salary_max_filled * eur_per_unit, null)::number(12, 0)       as salary_max_eur,
-        iff(salary_ok, (salary_min_raw + salary_max_filled) / 2 * eur_per_unit, null)::number(12, 0)
+        cast(case when salary_ok then salary_min_raw end as numeric(14, 0))                         as salary_min_yearly,
+        cast(case when salary_ok then salary_max_filled end as numeric(14, 0))                      as salary_max_yearly,
+        cast(case when salary_ok then (salary_min_raw + salary_max_filled) / 2 end as numeric(14, 0)) as salary_mid_yearly,
+        cast(case when salary_ok then salary_min_raw * eur_per_unit end as numeric(12, 0))          as salary_min_eur,
+        cast(case when salary_ok then salary_max_filled * eur_per_unit end as numeric(12, 0))       as salary_max_eur,
+        cast(case when salary_ok then (salary_min_raw + salary_max_filled) / 2 * eur_per_unit end as numeric(12, 0))
                                                                                     as salary_mid_eur,
         coalesce(salary_ok, false)                                                  as is_salary_disclosed,
 
@@ -160,10 +157,10 @@ final as (
         date_trunc('month', posted_date)                        as posted_month,
         job_description,
         source_site,
-        iff(source_site = 'jobtech', 'Real', 'Sample')          as data_source,
-        iff(source_site = 'jobtech',
-            'https://arbetsformedlingen.se/platsbanken/annonser/' || replace(job_id, 'AF', ''),
-            null)                                               as job_url,
+        case when source_site = 'jobtech' then 'Real' else 'Sample' end as data_source,
+        case when source_site = 'jobtech'
+            then 'https://arbetsformedlingen.se/platsbanken/annonser/' || replace(job_id, 'AF', '')
+        end                                               as job_url,
         _loaded_at
 
     from priced

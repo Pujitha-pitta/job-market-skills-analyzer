@@ -6,6 +6,6 @@
     Then select:        role_rollup.value::varchar, country_rollup.value::varchar
 #}
 {% macro rollup_role_and_country(alias) %}
-    lateral flatten(input => array_construct({{ alias }}.role_family, 'All Roles')) role_rollup,
-    lateral flatten(input => array_construct({{ alias }}.country, 'All Countries')) country_rollup
+    {{ value_or_total(alias ~ '.role_family', 'All Roles', 'role_rollup') }},
+    {{ value_or_total(alias ~ '.country', 'All Countries', 'country_rollup') }}
 {% endmacro %}

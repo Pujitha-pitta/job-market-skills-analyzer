@@ -1,6 +1,10 @@
 # dbt looks for profiles.yml in the current folder first, so run dbt from
 # inside dbt_project/. No secrets live here — they come from env variables.
 #
+# Two targets, same models:
+#   duckdb     (default) free local file, no account needed
+#   snowflake  set DBT_TARGET=snowflake and the three variables below
+#
 #   $env:SNOWFLAKE_ACCOUNT  = "abc12345.ap-south-1"   # or orgname-accountname
 #   $env:SNOWFLAKE_USER     = "your_user"
 #   $env:SNOWFLAKE_PASSWORD = "your_password_or_PAT"
@@ -10,9 +14,15 @@
 # or replace `password` with `authenticator: externalbrowser`.
 
 job_market_analyzer:
-  target: dev
+  target: "{{ env_var('DBT_TARGET', 'duckdb') }}"
   outputs:
-    dev:
+    duckdb:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH', '../data/job_market_db.duckdb') }}"
+      schema: analytics
+      threads: 4
+
+    snowflake:
       type: snowflake
       account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
       user: "{{ env_var('SNOWFLAKE_USER') }}"

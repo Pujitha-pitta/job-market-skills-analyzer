@@ -13,7 +13,7 @@
     config(
         materialized = 'incremental',
         unique_key = 'job_skill_id',
-        incremental_strategy = 'merge',
+        incremental_strategy = 'merge' if target.type == 'snowflake' else 'delete+insert',
         on_schema_change = 'sync_all_columns'
     )
 }}
@@ -24,7 +24,7 @@ with jobs as (
     from {{ ref('stg_job_postings') }}
 
     {% if is_incremental() %}
-    where posted_date >= (select dateadd(day, -3, max(posted_date)) from {{ this }})
+    where posted_date >= (select {{ dbt.dateadd('day', -3, 'max(posted_date)') }} from {{ this }})
     {% endif %}
 
 ),

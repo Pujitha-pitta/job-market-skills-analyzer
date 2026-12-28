@@ -15,24 +15,22 @@
 {% macro parse_salary_yearly(salary_text, position) %}
     case
         when {{ salary_text }} is null
-          or {{ salary_text }} ilike any ('%not disclosed%', '%competitive%', '%kollektivavtal%',
-                                          '%överenskommelse%', '%negotiable%')
+          or {{ ilike_any(salary_text, ['%not disclosed%', '%competitive%', '%kollektivavtal%',
+                                          '%överenskommelse%', '%negotiable%']) }}
             then null
 
         when {{ salary_text }} ilike '%lpa%'
-            then try_to_decimal(regexp_substr({{ salary_text }}, '[0-9.]+', 1, {{ position }}), 10, 2) * 100000
+            then {{ to_decimal_or_null(regex_nth(salary_text, '[0-9.]+', position), 10, 2) }} * 100000
 
         when {{ salary_text }} like '%₹%'
-            then try_to_decimal(regexp_substr(replace({{ salary_text }}, ',', ''), '[0-9]+', 1, {{ position }}), 14, 0)
+            then {{ to_decimal_or_null(regex_nth("replace(" ~ salary_text ~ ", ',', '')", '[0-9]+', position), 14, 0) }}
 
         else
             -- remove thousand separators (space, dot or comma before 3 digits), twice for millions
-            try_to_decimal(regexp_substr(
-                regexp_replace(
-                    regexp_replace({{ salary_text }}, '([0-9])[ .,]([0-9]{3})', '\\1\\2'),
-                    '([0-9])[ .,]([0-9]{3})', '\\1\\2'),
-                '[0-9]+', 1, {{ position }}), 14, 0)
-            * iff(regexp_like({{ salary_text }}, '.*[0-9][kK].*'), 1000, 1)                 -- '£50k'
-            * iff({{ salary_text }} ilike any ('%month%', '%mån%', '%/mo%'), 12, 1)            -- monthly -> yearly
+            {{ to_decimal_or_null(regex_nth(
+                drop_thousand_separator(drop_thousand_separator(salary_text)),
+                '[0-9]+', position), 14, 0) }}
+            * case when {{ regex_found(salary_text, "'[0-9][kK]'") }} then 1000 else 1 end            -- '£50k'
+            * case when {{ ilike_any(salary_text, ['%month%', '%mån%', '%/mo%']) }} then 12 else 1 end            -- monthly -> yearly
     end
 {% endmacro %}

@@ -1,18 +1,24 @@
 """
 Job Market Skills Analyzer — Streamlit dashboard on top of the dbt marts.
 
-Works in two places without code changes:
-  * locally:  cd dashboard; ..\.venv\Scripts\python.exe run_dashboard.py
-              (asks for your Snowflake login; or use .streamlit/secrets.toml
-               with `python -m streamlit run streamlit_app.py`)
-  * Streamlit in Snowflake: paste this file into a new Streamlit app in Snowsight
+Where the data comes from (first match wins):
+  * Streamlit in Snowflake: the active Snowflake session (paste this file into Snowsight)
+  * run_dashboard.py --snowflake: your Snowflake account, with the login you typed
+  * otherwise: a DuckDB file, no login needed — data/marts.duckdb if you ran
+    run_pipeline.py, else the copy the daily refresh publishes on GitHub Pages
 """
+
+import os
+import tempfile
+import urllib.request
+from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
 MARTS = "JOB_MARKET_DB.MARTS"
+MARTS_URL = "https://pujitha-pitta.github.io/job-market-skills-analyzer/data/marts.duckdb"
 ALL = "All countries"
 DEFAULT_COUNTRY = "Sweden"          # change to your own country
 DEFAULT_ROLE = "Data Engineer"
@@ -27,31 +33,55 @@ st.set_page_config(page_title="Job Market Skills Analyzer", page_icon="📊", la
 # --------------------------------------------------------------------------
 
 @st.cache_resource
-def get_session():
+def get_snowflake():
+    """A Snowflake session, or None when the dashboard runs on DuckDB."""
     try:  # running inside Streamlit in Snowflake
         from snowflake.snowpark.context import get_active_session
         return get_active_session()
-    except Exception:  # running locally
-        import os
-        if os.environ.get("SNOWFLAKE_USER") and os.environ.get("SNOWFLAKE_PASSWORD"):
-            # started by run_dashboard.py, which asked for the login in the terminal
-            from snowflake.snowpark import Session
-            return Session.builder.configs({
-                "account": os.environ["SNOWFLAKE_ACCOUNT"],
-                "user": os.environ["SNOWFLAKE_USER"],
-                "password": os.environ["SNOWFLAKE_PASSWORD"],
-                "role": "REPORTER",
-                "warehouse": "TRANSFORM_WH",
-                "database": "JOB_MARKET_DB",
-                "schema": "MARTS",
-            }).create()
-        return st.connection("snowflake").session()  # uses .streamlit/secrets.toml
+    except Exception:
+        pass
+    if os.environ.get("SNOWFLAKE_USER") and os.environ.get("SNOWFLAKE_PASSWORD"):
+        # started by run_dashboard.py --snowflake, which asked for the login in the terminal
+        from snowflake.snowpark import Session
+        return Session.builder.configs({
+            "account": os.environ["SNOWFLAKE_ACCOUNT"],
+            "user": os.environ["SNOWFLAKE_USER"],
+            "password": os.environ["SNOWFLAKE_PASSWORD"],
+            "role": "REPORTER",
+            "warehouse": "TRANSFORM_WH",
+            "database": "JOB_MARKET_DB",
+            "schema": "MARTS",
+        }).create()
+    return None
+
+
+@st.cache_resource(ttl=3600, show_spinner="Loading the latest job data ...")
+def get_duckdb():
+    """The marts, copied into memory. Reloaded every hour to pick up the daily refresh."""
+    import duckdb
+    local = Path(__file__).resolve().parent.parent / "data" / "marts.duckdb"
+    con = duckdb.connect()
+    con.execute("attach ':memory:' as job_market_db")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = local
+        if not local.exists():
+            path = Path(tmp) / "marts.duckdb"
+            with urllib.request.urlopen(MARTS_URL, timeout=60) as resp:
+                path.write_bytes(resp.read())
+        con.execute(f"attach '{path.as_posix()}' as published (read_only)")
+        con.execute("copy from database published to job_market_db")
+        con.execute("detach published")
+    return con
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def run_query(sql: str, params: tuple = ()) -> pd.DataFrame:
     """Run SQL with ? placeholders (bound safely, never string-formatted)."""
-    df = get_session().sql(sql, params=list(params) if params else None).to_pandas()
+    session = get_snowflake()
+    if session is not None:
+        df = session.sql(sql, params=list(params) if params else None).to_pandas()
+    else:
+        df = get_duckdb().cursor().execute(sql, list(params)).df()
     df.columns = [c.lower() for c in df.columns]
     return df
 
@@ -153,7 +183,7 @@ params = tuple(params)
 place = "all countries" if country == ALL else (", ".join(selected_cities) or country)
 st.title("📊 Job Market Skills Analyzer")
 st.caption(f"Which skills should I learn to get a job?  Showing **{role}** jobs in **{place}**. "
-           "Built on Snowflake + dbt.")
+           "Built with dbt + DuckDB (also runs on Snowflake).")
 if is_real:
     st.caption("🔴 **Live data:** real ads from Arbetsförmedlingen's Platsbanken (JobTech open API), "
                "refreshed each time the pipeline runs.")
@@ -167,7 +197,7 @@ else:
 kpi = run_query(f"""
     select
         count(*)                                  as postings,
-        avg(iff(is_salary_disclosed, 1, 0))       as pct_salary_disclosed,
+        avg(case when is_salary_disclosed then 1 else 0 end)       as pct_salary_disclosed,
         median({salary_col})                      as median_salary,
         avg(skill_count)                          as avg_skills
     from {MARTS}.fct_job_postings
@@ -465,8 +495,8 @@ with tab_country:
         select country,
                count(*)                                  as postings,
                round(median(salary_mid_eur), 0)          as median_salary_eur,
-               avg(iff(work_mode in ('Remote', 'Hybrid'), 1, 0)) as share_remote_or_hybrid,
-               avg(iff(experience_band = 'Fresher (0-1 yrs)', 1, 0)) as share_fresher
+               avg(case when work_mode in ('Remote', 'Hybrid') then 1 else 0 end) as share_remote_or_hybrid,
+               avg(case when experience_band = 'Fresher (0-1 yrs)' then 1 else 0 end) as share_fresher
         from {MARTS}.fct_job_postings
         where data_source = 'Sample' and role_family = ?
         group by country
@@ -489,11 +519,11 @@ with tab_country:
         width="stretch",
     )
     top_by_country = run_query(f"""
-        select country, listagg(skill_name, ', ') within group (order by demand_rank) as top_5_skills
+        select country, skill_name
         from {MARTS}.mart_skill_demand
         where data_source = 'Sample' and role_family = ? and country <> 'All Countries' and demand_rank <= 5
-        group by country
-    """, (role,))
+        order by country, demand_rank, skill_name
+    """, (role,)).groupby("country")["skill_name"].agg(", ".join).rename("top_5_skills").reset_index()
     table = by_country.drop(columns="selected").merge(top_by_country, on="country", how="left")
     table["share_remote_or_hybrid"] = (table["share_remote_or_hybrid"] * 100).round(0)
     table["share_fresher"] = (table["share_fresher"] * 100).round(0)

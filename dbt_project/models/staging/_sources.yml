@@ -2,8 +2,8 @@ version: 2
 
 sources:
   - name: raw
-    description: Raw job postings loaded from CSV by ingestion/load_to_snowflake.py
-    database: JOB_MARKET_DB
+    description: Raw job postings loaded from CSV by ingestion/load_to_duckdb.py (or load_to_snowflake.py)
+    database: "{{ target.database }}"     # JOB_MARKET_DB on Snowflake, job_market_db.duckdb locally
     schema: RAW
     tables:
       - name: job_postings

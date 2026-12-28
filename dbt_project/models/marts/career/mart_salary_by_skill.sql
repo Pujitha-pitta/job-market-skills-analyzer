@@ -17,8 +17,8 @@ with jobs as (
         j.data_source,
         role_rollup.value::varchar                                   as role_family,
         country_rollup.value::varchar                                as country,
-        iff(country_rollup.value::varchar = 'All Countries', 'EUR', j.currency) as currency,
-        iff(country_rollup.value::varchar = 'All Countries', j.salary_mid_eur, j.salary_mid_yearly) as salary
+        case when country_rollup.value::varchar = 'All Countries' then 'EUR' else j.currency end as currency,
+        case when country_rollup.value::varchar = 'All Countries' then j.salary_mid_eur else j.salary_mid_yearly end as salary
     from {{ ref('fct_job_postings') }} j,
         {{ rollup_role_and_country('j') }}
     where j.is_salary_disclosed

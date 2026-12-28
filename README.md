@@ -1,5 +1,5 @@
 # 📊 Job Market Skills Analyzer
-**Which skills should I learn to get a job?** — an end-to-end data project with **Snowflake + dbt + Streamlit**.
+**Which skills should I learn to get a job?** — an end-to-end data project with **dbt + DuckDB + Streamlit**, which also runs on **Snowflake**.
 
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![Daily refresh](../../actions/workflows/daily_refresh.yml/badge.svg)](../../actions/workflows/daily_refresh.yml)
@@ -16,7 +16,7 @@ Two data sources, switchable in the dashboard:
 |---|---|
 | ![Learning path: pick what you know, get the next 3 skills to learn](docs/learning_path.png) | ![Jobs that match you: real Swedish ads ranked by how well your skills fit](docs/jobs_match.png) |
 
-Job postings are loaded into Snowflake, cleaned and modelled with dbt, and every
+Job postings are loaded into a warehouse (DuckDB by default, Snowflake optional), cleaned and modelled with dbt, and every
 skill mentioned in each job description is extracted. The result answers the
 questions every student asks:
 
@@ -40,15 +40,19 @@ questions every student asks:
 ```mermaid
 flowchart LR
     J[JobTech API<br/>live Swedish ads] -->|fetch_jobtech.py| R[data/jobtech_sweden.csv]
-    A[Sample generator<br/>data/job_postings.csv] -->|PUT + COPY INTO| B[(Snowflake RAW<br/>RAW.JOB_POSTINGS)]
-    R -->|PUT + COPY INTO| B
+    A[Sample generator<br/>data/job_postings.csv] -->|load| B[(DuckDB or Snowflake<br/>RAW.JOB_POSTINGS)]
+    R -->|load| B
     B --> C[dbt staging<br/>clean, dedupe, parse]
     S[dbt seeds<br/>skills, city_mapping, countries] --> C
     E -.optional.-> X[Cortex AI<br/>ai_job_skills, ai_skill_gaps]
     C --> D[dbt intermediate<br/>skill extraction<br/>incremental]
     D --> E[dbt marts<br/>facts, dims, insights]
-    E --> F[Streamlit dashboard]
+    E -->|marts.duckdb on GitHub Pages| F[Streamlit dashboard]
 ```
+
+**Two warehouses, one dbt project.** The daily refresh and the live dashboard use DuckDB, which is free and
+needs no account. The project was first built on Snowflake and still supports it: set `DBT_TARGET=snowflake`.
+The few SQL functions that differ live in `macros/warehouse_functions.sql` (`adapter.dispatch`).
 
 **dbt lineage:**
 ```
@@ -67,10 +71,11 @@ int_jobs_enriched ─► fct_job_postings ─► fct_job_skills, dim_skills
 |---|---|
 | Snowflake RBAC (roles, least privilege), warehouse cost control | `snowflake/01_setup.sql` |
 | Internal stage, file format, `PUT` / `COPY INTO`, load metadata | `snowflake/02_load_raw_data.sql`, `ingestion/` |
+| One dbt project on two databases with `adapter.dispatch` | `macros/warehouse_functions.sql`, `profiles.yml` |
 | Layered dbt modelling (staging → intermediate → marts) | `dbt_project/models/` |
 | Seeds as configurable reference data | `seeds/skills.csv`, `seeds/city_mapping.csv` |
 | Custom macros (regex skill matching, salary parsing, role classification) | `dbt_project/macros/` |
-| Incremental model with `merge` | `int_job_skills.sql` |
+| Incremental model (`merge` on Snowflake, `delete+insert` on DuckDB) | `int_job_skills.sql` |
 | Data cleaning: dedupe with `QUALIFY`, mixed date formats, salaries in 6 currencies and many local formats (LPA, kr/mån, € p.a., £k …) | `stg_job_postings.sql` |
 | Generic + singular data tests, a custom generic test | `*.yml`, `tests/` |
 | dbt `grants` + `on-run-end` hooks | `dbt_project.yml` |
@@ -79,16 +84,15 @@ int_jobs_enriched ─► fct_job_postings ─► fct_job_skills, dim_skills
 | Interactive dashboard, safe parameter binding | `dashboard/streamlit_app.py` |
 | REST API ingestion with paging, retries and rate limiting | `ingestion/fetch_jobtech.py` |
 | Bilingual (Swedish + English) skill and role matching | `seeds/skills.csv`, `macros/classify_role.sql` |
-| CI (compile, smoke tests, `dbt parse`) + scheduled daily refresh | `.github/workflows/` |
+| CI (full pipeline, all dbt tests, dashboard test) + scheduled daily refresh | `.github/workflows/`, `tests/` |
 | LLM extraction inside the warehouse, compared with the regex | `models/marts/ai/` |
 
 ---
 
-## 🚀 Setup (≈ 30 minutes)
+## 🚀 Setup
 
 ### 0. Prerequisites
-- A free **Snowflake trial** account → https://signup.snowflake.com (choose Enterprise, any cloud, region close to you)
-- **Python 3.10+**
+**Python 3.10+**. No database account is needed.
 
 ### 1. Install Python packages
 ```powershell
@@ -101,59 +105,41 @@ python -m pip --python .\.venv\Scripts\python.exe install -r requirements.txt
 > `.\dbt <command>` inside `dbt_project\` (a small `dbt.cmd` shortcut) and
 > `..\.venv\Scripts\python.exe run_dashboard.py` for the dashboard.
 
-### 2. Create the Snowflake objects
-Open Snowsight → **Projects » Worksheets** → new SQL worksheet → paste and run
-[`snowflake/01_setup.sql`](snowflake/01_setup.sql) (run all).
-
-### 3. Generate and load the data
-**One command does everything** (sample data + live Swedish ads → Snowflake → `dbt build`):
+### 2. Run everything
 ```powershell
-.\.venv\Scripts\python.exe run_pipeline.py     # asks for account, login and password once
+.\.venv\Scripts\python.exe run_pipeline.py     # sample data + live ads -> DuckDB -> dbt build (all tests)
+cd dashboard
+..\.venv\Scripts\python.exe run_dashboard.py   # opens http://localhost:8501
 ```
-Or step by step:
-```powershell
-.\.venv\Scripts\python.exe data_generator/generate_job_postings.py   # writes data/job_postings.csv (~12,480 rows)
-.\.venv\Scripts\python.exe ingestion/fetch_jobtech.py                # writes data/jobtech_sweden.csv (live ads, no key needed)
+> DuckDB needs a native library that Windows Application Control blocks on some PCs ("An Application Control
+> policy has blocked this file"). The GitHub Actions refresh and the live dashboard are not affected.
 
-.\.venv\Scripts\python.exe ingestion/load_to_snowflake.py --truncate --file data/job_postings.csv data/jobtech_sweden.csv
+Useful dbt commands (inside `dbt_project\`):
+```powershell
+..\.venv\Scripts\python.exe run_dbt.py build --select stg_job_postings+                # one model and everything downstream
+..\.venv\Scripts\python.exe run_dbt.py build --full-refresh --select int_job_skills+   # after editing seeds/skills.csv
+..\.venv\Scripts\python.exe run_dbt.py docs generate
 ```
-> The loader, `run_dbt.py` and `run_dashboard.py` all ask for anything not already set in
-> `SNOWFLAKE_ACCOUNT` / `SNOWFLAKE_USER` / `SNOWFLAKE_PASSWORD`. The password prompt is hidden and nothing is saved.
+
+### 3. Optional: run it on Snowflake
+1. Create an account (https://signup.snowflake.com). **The free trial lasts 30 days**; after that Snowflake
+   refuses connections until you add billing.
+2. In Snowsight, run [`snowflake/01_setup.sql`](snowflake/01_setup.sql) in a new SQL worksheet (run all).
+3. Load and build, then open the dashboard on your account. Both ask for your login; nothing is saved:
+```powershell
+.\.venv\Scripts\python.exe run_pipeline.py --warehouse snowflake
+cd dashboard
+..\.venv\Scripts\python.exe run_dashboard.py --snowflake
+```
+For single dbt commands, set `$env:DBT_TARGET = "snowflake"` first.
 > **Account identifier:** in Snowsight click your name (bottom-left) → *Connect a tool to Snowflake* → copy the **Account identifier** (looks like `ORGNAME-ACCOUNTNAME`).
-> **MFA:** if password login is blocked, create a *Programmatic Access Token* (your profile → Settings → Authentication) and use it as `SNOWFLAKE_PASSWORD`.
+> **MFA:** if password login is blocked, create a *Programmatic Access Token* (your profile → Settings → Authentication) and use it as the password.
 
 Prefer clicking? Follow the manual steps in [`snowflake/02_load_raw_data.sql`](snowflake/02_load_raw_data.sql).
+**Or host the dashboard inside Snowflake:** Snowsight → *Projects » Streamlit* → *+ Streamlit App* → database `JOB_MARKET_DB`, schema `MARTS`, warehouse `TRANSFORM_WH` → paste `streamlit_app.py` → Run. (Use role `TRANSFORMER`; add `altair` in *Packages* if asked.)
 
-### 4. Run dbt
-```powershell
-cd dbt_project
-..\.venv\Scripts\python.exe run_dbt.py build   # easiest: asks for your login, then seeds + models + tests
-# or, with SNOWFLAKE_ACCOUNT / SNOWFLAKE_USER / SNOWFLAKE_PASSWORD set:
-.\dbt debug          # checks the connection
-.\dbt seed           # loads skills.csv + city_mapping.csv
-.\dbt build          # runs all models + all tests
-.\dbt docs generate
-.\dbt docs serve     # opens docs + lineage graph in your browser
-```
-
-Useful commands:
-```powershell
-.\dbt build --select stg_job_postings+                    # one model and everything downstream
-.\dbt build --full-refresh --select int_job_skills+       # after editing seeds/skills.csv
-.\dbt test --select mart_skill_demand
-```
-
-### 5. Run the dashboard
-```powershell
-cd ..\dashboard
-..\.venv\Scripts\python.exe run_dashboard.py     # asks for your Snowflake login, opens http://localhost:8501
-```
-> Prefer a saved login? Copy `.streamlit\secrets.toml.example` to `.streamlit\secrets.toml`, fill it in,
-> and run `..\.venv\Scripts\python.exe -m streamlit run streamlit_app.py` instead (never commit that file).
-**Or host it inside Snowflake:** Snowsight → *Projects » Streamlit* → *+ Streamlit App* → database `JOB_MARKET_DB`, schema `MARTS`, warehouse `TRANSFORM_WH` → paste `streamlit_app.py` → Run. (Use role `TRANSFORMER`; add `altair` in *Packages* if asked.)
-
-### 6. Explore with SQL
-Run [`snowflake/03_explore_marts.sql`](snowflake/03_explore_marts.sql) for ready-made questions.
+### 4. Explore with SQL
+On Snowflake, run [`snowflake/03_explore_marts.sql`](snowflake/03_explore_marts.sql) for ready-made questions.
 
 ---
 
@@ -164,7 +150,9 @@ job-market-skills-analyzer/
 ├── data/job_postings.csv                     # generated file
 ├── ingestion/
 │   ├── fetch_jobtech.py                      # live Swedish ads from the JobTech API
-│   └── load_to_snowflake.py                  # PUT + COPY INTO
+│   ├── load_to_duckdb.py                     # CSV -> DuckDB (default)
+│   ├── export_marts.py                       # small file the live dashboard reads
+│   └── load_to_snowflake.py                  # PUT + COPY INTO (optional)
 ├── run_pipeline.py                           # fetch + load + dbt build in one go
 ├── .github/workflows/                        # ci.yml, daily_refresh.yml
 ├── snowflake/
@@ -174,7 +162,7 @@ job-market-skills-analyzer/
 ├── dbt_project/
 │   ├── dbt_project.yml  profiles.yml
 │   ├── seeds/            skills.csv, city_mapping.csv, countries.csv
-│   ├── macros/           classify_role, text_contains_skill, parse_salary_yearly, rollup_role_and_country, generate_schema_name
+│   ├── macros/           classify_role, text_contains_skill, parse_salary_yearly, rollup_role_and_country, warehouse_functions, generate_schema_name
 │   ├── models/
 │   │   ├── staging/      stg_job_postings
 │   │   ├── intermediate/ int_job_skills (incremental), int_jobs_enriched
@@ -184,6 +172,7 @@ job-market-skills-analyzer/
 │   │       │             mart_skill_trends, mart_skill_pairs, mart_city_overview
 │   │       └── ai/       ai_job_skills, ai_skill_gaps (optional, Cortex)
 │   └── tests/            singular tests + generic/unique_combination
+├── tests/dashboard_smoke_test.py             # opens the dashboard and checks it shows data
 └── dashboard/streamlit_app.py
 ```
 
@@ -203,20 +192,20 @@ job-market-skills-analyzer/
 
 ## ⏰ GitHub: CI and daily refresh
 1. Create an empty GitHub repo and push this folder (`.gitignore` keeps out `.venv`, `data/*.csv`,
-   `target/` and `secrets.toml`).
-2. **CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every push: compiles the Python, smoke-tests the generator
-   and the JobTech fetcher, and runs `dbt parse`. No secrets needed.
-3. **Daily refresh** ([`daily_refresh.yml`](.github/workflows/daily_refresh.yml)) runs `run_pipeline.py` every
-   morning at 05:00 UTC (or on demand: *Actions → Daily refresh → Run workflow*). Add three repository secrets
-   (*Settings → Secrets and variables → Actions*): `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`
-   — use a **Programmatic Access Token** rather than your real password.
-4. Each run uses about a minute of the X-Small warehouse.
-5. The same workflow publishes GitHub Pages (*Settings → Pages → Source: GitHub Actions*): the home page forwards to the live dashboard, and the dbt docs are at `/dbt-docs/`.
+   `target/` and the DuckDB files).
+2. **CI** ([`ci.yml`](.github/workflows/ci.yml)) runs on every push: the full pipeline on DuckDB with all dbt tests,
+   a dashboard test, and `dbt parse` for the Snowflake target.
+3. **Daily refresh** ([`daily_refresh.yml`](.github/workflows/daily_refresh.yml)) runs the same pipeline every
+   morning at 05:00 UTC (or on demand: *Actions → Daily refresh → Run workflow*).
+4. No secrets are needed.
+5. The same workflow publishes GitHub Pages (*Settings → Pages → Source: GitHub Actions*): the home page forwards to the live dashboard, the dbt docs are at `/dbt-docs/`,
+   and the finished tables are at `/data/marts.duckdb`, which the dashboard re-reads every hour.
 
 ## 🤖 Optional: Cortex AI skill extraction
 `models/marts/ai/` asks an LLM inside Snowflake (Cortex `AI_COMPLETE`, default `llama3.1-8b`) to list the
 skills in the 300 newest real ads, then compares its answers with the regex dictionary:
 ```powershell
+$env:DBT_TARGET = "snowflake"
 cd dbt_project
 ..\.venv\Scripts\python.exe run_dbt.py build --select ai_job_skills+ --vars "{enable_cortex: true}"
 ```
@@ -234,8 +223,8 @@ Off by default: it costs a few credits per run, needs Cortex in your account's r
 - **Adzuna API** for real ads in other countries (free key required).
 - **Masking policy** on company names for a "privacy" demo.
 ## 📝 Resume bullet points
-- Built an end-to-end ELT pipeline on **Snowflake** and **dbt** that ingests ~2,700 live Swedish job ads daily from a public REST API, identifying in-demand skills and trends by role and city.
+- Built an end-to-end ELT pipeline with **dbt** on **DuckDB** and **Snowflake** that ingests ~2,700 live Swedish job ads daily from a public REST API, identifying in-demand skills and trends by role and city.
 - Designed a layered dbt project (staging → intermediate → marts) with an **incremental** bilingual (Swedish/English) skill-extraction model, custom macros, and 70+ automated data tests.
-- Automated the pipeline with **GitHub Actions** (CI checks on every push, scheduled daily refresh).
+- Automated the pipeline with **GitHub Actions** (full pipeline test on every push, scheduled daily refresh).
 - Compared regex extraction with an LLM running in-warehouse (**Snowflake Cortex**) to find skills the dictionary missed.
 - Delivered a **Streamlit** dashboard with a personalised learning path and "jobs you already match", linking to the real ads.

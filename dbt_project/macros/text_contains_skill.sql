@@ -8,8 +8,6 @@
     (+ and # count as word characters so 'c++' / 'c#' work.)
 #}
 {% macro text_contains_skill(text, pattern) %}
-    regexp_instr(
-        lower({{ text }}),
-        '(^|[^a-z0-9+#])(' || {{ pattern }} || ')([^a-z0-9+#]|$)'
-    ) > 0
+    {{ regex_found('lower(' ~ text ~ ')',
+                   "'(^|[^a-z0-9+#])(' || " ~ pattern ~ " || ')([^a-z0-9+#]|$)'") }}
 {% endmacro %}

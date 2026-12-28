@@ -15,7 +15,7 @@ skills_per_job as (
     select
         job_id,
         count(*)                                                as skill_count,
-        listagg(skill_name, ', ') within group (order by skill_name) as skills_list
+        {{ dbt.listagg('skill_name', "', '", 'order by skill_name') }} as skills_list
     from {{ ref('int_job_skills') }}
     group by job_id
 

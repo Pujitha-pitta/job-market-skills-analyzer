@@ -1,11 +1,7 @@
-# Daily refresh: downloads today's live Swedish job ads, reloads Snowflake and
-# runs dbt build (all models + tests) — every morning, or on demand from the
-# Actions tab ("Run workflow").
-#
-# Needs three repository secrets (Settings -> Secrets and variables -> Actions):
-#   SNOWFLAKE_ACCOUNT    e.g. ORGNAME-ACCOUNTNAME
-#   SNOWFLAKE_USER       your Snowflake login name
-#   SNOWFLAKE_PASSWORD   a Programmatic Access Token (recommended) or password
+# Daily refresh: downloads today's live Swedish job ads, rebuilds the DuckDB
+# database with dbt (all models + tests) and publishes the result on GitHub Pages,
+# where the live dashboard reads it — every morning, or on demand from the
+# Actions tab ("Run workflow"). Free: no database account and no secrets needed.
 name: Daily refresh
 
 on:
@@ -15,7 +11,7 @@ on:
 
 permissions:
   contents: read
-  pages: write       # publish the dbt docs site to GitHub Pages
+  pages: write       # publish the data and dbt docs to GitHub Pages
   id-token: write
 
 concurrency:
@@ -37,26 +33,20 @@ jobs:
       - name: Install packages
         run: pip install -r requirements.txt
 
-      - name: Run pipeline (sample data + real JobTech ads -> Snowflake -> dbt build)
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          DBT_ENGINE_MANAGE_STATE: "false"
+      - name: Run pipeline (sample data + real JobTech ads -> DuckDB -> dbt build)
         run: python run_pipeline.py
 
-      - name: Build dbt docs site (models, tests, lineage graph)
+      - name: Dashboard smoke test (never publish data the dashboard cannot show)
+        run: python tests/dashboard_smoke_test.py
+
+      - name: Build the site (dashboard data, dbt docs, home page)
         working-directory: dbt_project
-        env:
-          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
-          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
-          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
-          DBT_ENGINE_MANAGE_STATE: "false"
         run: |
           python run_dbt.py docs generate --static
-          mkdir -p ../site/dbt-docs
+          mkdir -p ../site/dbt-docs ../site/data
           cp ../pages/index.html ../site/index.html                 # home -> live Streamlit dashboard
           cp target/static_index.html ../site/dbt-docs/index.html   # dbt docs at /dbt-docs/
+          cp ../data/marts.duckdb ../site/data/marts.duckdb         # read by the live dashboard
 
       - uses: actions/upload-pages-artifact@v3
         with:
